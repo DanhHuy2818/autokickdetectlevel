@@ -1,95 +1,96 @@
-```
--- Blox Fruits Level Out - simple
--- Chuc nang: dat LevelOut, khi level nhan vat >= moc do thi kick/out game.
--- Data path lay tu script quest-out:
---   LocalPlayer.Data.Level
---   fallback PlayerGui.Main.Level.Text = "Lv. 223"
+--============================================================
+-- BLOX FRUITS LEVEL OUT - FULL UI EDITION
+-- PC + MOBILE | HUD + Data fallback | Editable target in UI
+--
+-- Usage:
+--   loadstring(game:HttpGet("YOUR_RAW_GITHUB_URL"))()
+--
+-- Optional executor globals:
+--   getgenv().LevelKick = "2699"
+--   getgenv().Autostart = "true"
+--   getgenv().Autokick = "true"
+--============================================================
 
-local ArgAutostart, ArgAutokick, ArgLevelOut = ...
-
-local Autostart = ArgAutostart or getgenv().Autostart or "true"
-local Autokick  = ArgAutokick  or getgenv().Autokick  or "true"
-local LevelOut  = ArgLevelOut  or getgenv().LevelOut  or "2699"
-
-local CHECK_INTERVAL = 0.20
-local UI_INTERVAL = 0.25
-local PATH_REFRESH_INTERVAL = 2
-local MAX_LEVEL = 3000
+repeat task.wait() until game:IsLoaded()
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
+local UserInputService = game:GetService("UserInputService")
+
 local LP = Players.LocalPlayer
+if not LP then
+    repeat task.wait() until Players.LocalPlayer
+    LP = Players.LocalPlayer
+end
 
-local AUTOSTART = tostring(Autostart):lower()
-local AUTOKICK = tostring(Autokick):lower()
-local TARGET_LEVEL = tonumber(tostring(LevelOut):match("%d+")) or 0
+local ENV = (type(getgenv) == "function" and getgenv()) or _G
 
-local DATA = {
-    level = nil,
-}
+--============================================================
+-- CONFIG
+--============================================================
 
-local PATH = {
-    dataLevel = nil,
-    main = nil,
-    levelGui = nil,
-    hudLevel = nil,
-}
+local ArgAutostart, ArgAutokick, ArgLevelKick = ...
+
+local function asBool(value, default)
+    if value == nil then return default end
+    local s = tostring(value):lower()
+    return s == "true" or s == "1" or s == "yes" or s == "on"
+end
+
+-- No hard-coded sample target:
+-- set getgenv().LevelKick or enter the target in the UI.
+local targetInput = ArgLevelKick or ENV.LevelKick
+local LevelKick = targetInput and tonumber(tostring(targetInput):match("%d+")) or nil
+
+local AUTO_START = asBool(ArgAutostart or ENV.Autostart, LevelKick ~= nil)
+local AUTO_KICK = asBool(ArgAutokick or ENV.Autokick, true)
+
+local CHECK_INTERVAL = 0.25
+local PATH_REFRESH_INTERVAL = 2
+local UI_INTERVAL = 0.15
+
+--============================================================
+-- STATE
+--============================================================
 
 local STATE = {
     running = false,
     destroyed = false,
     kicked = false,
-    source = "Stopped",
-    alert = "Stopped",
-    safe = true,
+    level = nil,
+    source = "Searching",
+    status = "Waiting for level data",
+    lastCheck = 0,
 }
 
-local function safe(fn)
-    local ok, res = pcall(fn)
-    if ok then return res end
+local PATH = {
+    dataLevel = nil,
+    hudLevel = nil,
+    legacyLevel = nil,
+}
+
+--============================================================
+-- HELPERS
+--============================================================
+
+local function safeCall(fn)
+    local ok, result = pcall(fn)
+    if ok then return result end
     return nil
+end
+
+local function getChildPath(root, names)
+    local current = root
+    for _, name in ipairs(names) do
+        if not current then return nil end
+        current = current:FindFirstChild(name)
+    end
+    return current
 end
 
 local function readText(obj)
     if not obj then return nil end
-    local v = safe(function() return obj.Text end)
-    if v == nil then return nil end
-    return tostring(v)
-end
-
-local function readValue(obj)
-    if not obj then return nil end
-    return safe(function() return obj.Value end)
-end
-
-local function refreshPaths()
-    local pg = LP:FindFirstChildOfClass("PlayerGui")
-    local data = LP:FindFirstChild("Data")
-
-    PATH.dataLevel = data and data:FindFirstChild("Level") or nil
-
-    -- Current HUD path confirmed from Quest Logout v21.
-    local hudRoot = pg and pg:FindFirstChild("HUDRoot")
-    local root = hudRoot and hudRoot:FindFirstChild("Root")
-    local hud = root and root:FindFirstChild("HUD")
-    local safeArea = hud and hud:FindFirstChild("CoreSafeArea")
-    local leftColumn = safeArea and safeArea:FindFirstChild("LeftColumn")
-    local expAndLevel = leftColumn and leftColumn:FindFirstChild("ExpAndLevel")
-    local content = expAndLevel and expAndLevel:FindFirstChild("Content")
-
-    PATH.hudLevel = content and content:FindFirstChild("Level") or nil
-
-    -- Legacy fallback.
-    PATH.main = pg and pg:FindFirstChild("Main") or nil
-    PATH.levelGui = PATH.main and PATH.main:FindFirstChild("Level") or nil
-end
-
-local function parseLevelText(raw)
-    if raw == nil then return nil end
-
-    local text = tostring(raw)
-    local levelText = text:match("[Ll][Vv]%.?%s*(%d+)")
-    if levelText then
-        return tonumber(levelText)
-    end
+    local value = safeCall(function()
+        return obj.Text
+    end)
+    if value == nil then return nil end
