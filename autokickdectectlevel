@@ -20,7 +20,7 @@ end
 -- CONFIG - EDIT THESE VALUES
 --============================================================
 
-local LevelKick = 2699       -- Your current configured target
+local LevelKick = 2799       -- Your current configured target
 local AUTO_KICK = true       -- true = kick at target; false = monitor only
 local AUTO_START = true      -- true = monitor automatically when script loads
 
