@@ -9,7 +9,7 @@ local ArgAutostart, ArgAutokick, ArgLevelOut = ...
 
 local Autostart = ArgAutostart or getgenv().Autostart or "true"
 local Autokick  = ArgAutokick  or getgenv().Autokick  or "true"
-local LevelOut  = ArgLevelOut  or getgenv().LevelOut  or "2998"
+local LevelOut  = ArgLevelOut  or getgenv().LevelOut  or "2699"
 
 local CHECK_INTERVAL = 0.20
 local UI_INTERVAL = 0.25
