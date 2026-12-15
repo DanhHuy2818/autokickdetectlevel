@@ -1,96 +1,542 @@
 --============================================================
--- BLOX FRUITS LEVEL OUT - FULL UI EDITION
--- PC + MOBILE | HUD + Data fallback | Editable target in UI
+-- BLOX FRUITS LEVEL KICK - AUTO UI
+-- PC + MOBILE
 --
--- Usage:
---   loadstring(game:HttpGet("YOUR_RAW_GITHUB_URL"))()
---
--- Optional executor globals:
---   getgenv().LevelKick = "2699"
---   getgenv().Autostart = "true"
---   getgenv().Autokick = "true"
+-- Set the target in CONFIG below, then run this file.
 --============================================================
 
 repeat task.wait() until game:IsLoaded()
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local LP = Players.LocalPlayer
-if not LP then
-    repeat task.wait() until Players.LocalPlayer
+while not LP do
+    task.wait()
     LP = Players.LocalPlayer
 end
 
-local ENV = (type(getgenv) == "function" and getgenv()) or _G
-
 --============================================================
--- CONFIG
+-- CONFIG - EDIT THESE VALUES
 --============================================================
 
-local ArgAutostart, ArgAutokick, ArgLevelKick = ...
-
-local function asBool(value, default)
-    if value == nil then return default end
-    local s = tostring(value):lower()
-    return s == "true" or s == "1" or s == "yes" or s == "on"
-end
-
--- No hard-coded sample target:
--- set getgenv().LevelKick or enter the target in the UI.
-local targetInput = ArgLevelKick or ENV.LevelKick
-local LevelKick = targetInput and tonumber(tostring(targetInput):match("%d+")) or nil
-
-local AUTO_START = asBool(ArgAutostart or ENV.Autostart, LevelKick ~= nil)
-local AUTO_KICK = asBool(ArgAutokick or ENV.Autokick, true)
+local LevelKick = 2699       -- Your current configured target
+local AUTO_KICK = true       -- true = kick at target; false = monitor only
+local AUTO_START = true      -- true = monitor automatically when script loads
 
 local CHECK_INTERVAL = 0.25
 local PATH_REFRESH_INTERVAL = 2
-local UI_INTERVAL = 0.15
+local UI_UPDATE_INTERVAL = 0.15
 
 --============================================================
 -- STATE
 --============================================================
 
-local STATE = {
-    running = false,
-    destroyed = false,
-    kicked = false,
-    level = nil,
-    source = "Searching",
-    status = "Waiting for level data",
-    lastCheck = 0,
-}
+local running = AUTO_START
+local stopped = false
+local kicked = false
+local currentLevel = nil
+local levelSource = "Searching"
+local status = "Starting level detection..."
 
-local PATH = {
-    dataLevel = nil,
-    hudLevel = nil,
-    legacyLevel = nil,
-}
+local pathDataLevel = nil
+local pathHudLevel = nil
+local pathLegacyLevel = nil
 
 --============================================================
 -- HELPERS
 --============================================================
 
-local function safeCall(fn)
-    local ok, result = pcall(fn)
-    if ok then return result end
+local function safeRead(callback)
+    local ok, value = pcall(callback)
+    if ok then
+        return value
+    end
     return nil
 end
 
-local function getChildPath(root, names)
-    local current = root
+local function findPath(root, names)
+    local object = root
     for _, name in ipairs(names) do
-        if not current then return nil end
-        current = current:FindFirstChild(name)
+        if not object then
+            return nil
+        end
+        object = object:FindFirstChild(name)
     end
-    return current
+    return object
 end
 
-local function readText(obj)
-    if not obj then return nil end
-    local value = safeCall(function()
-        return obj.Text
+local function parseLevelText(raw)
+    if raw == nil then
+        return nil
+    end
+
+    local text = tostring(raw):gsub(",", "")
+    local digits = text:match("[Ll][Vv]%.?%s*(%d+)")
+
+    if not digits then
+        digits = text:match("^%s*(%d+)%s*$")
+    end
+
+    local value = digits and tonumber(digits) or nil
+    if value and value >= 1 and value <= 10000 then
+        return math.floor(value)
+    end
+
+    return nil
+end
+
+--============================================================
+-- LEVEL PATHS
+-- Priority:
+-- 1) LocalPlayer.Data.Level
+-- 2) Current Blox Fruits HUD
+-- 3) Legacy PlayerGui.Main.Level
+--============================================================
+
+local function refreshPaths()
+    local playerGui = LP:FindFirstChildOfClass("PlayerGui")
+    local data = LP:FindFirstChild("Data")
+
+    pathDataLevel = data and data:FindFirstChild("Level") or nil
+
+    pathHudLevel = findPath(playerGui, {
+        "HUDRoot",
+        "Root",
+        "HUD",
+        "CoreSafeArea",
+        "LeftColumn",
+        "ExpAndLevel",
+        "Content",
+        "Level",
+    })
+
+    pathLegacyLevel = findPath(playerGui, {
+        "Main",
+        "Level",
+    })
+end
+
+local function readLevel()
+    -- 1) Data.Level
+    if pathDataLevel then
+        local value = safeRead(function()
+            return tonumber(pathDataLevel.Value)
+        end)
+
+        if value and value >= 1 and value <= 10000 then
+            currentLevel = math.floor(value)
+            levelSource = "Data.Level"
+            return currentLevel
+        end
+    end
+
+    -- 2) Current HUD
+    if pathHudLevel then
+        local raw = safeRead(function()
+            return pathHudLevel.Text
+        end)
+
+        local value = parseLevelText(raw)
+        if value then
+            currentLevel = value
+            levelSource = "HUD"
+            return currentLevel
+        end
+    end
+
+    -- 3) Legacy HUD
+    if pathLegacyLevel then
+        local raw = safeRead(function()
+            return pathLegacyLevel.Text
+        end)
+
+        local value = parseLevelText(raw)
+        if value then
+            currentLevel = value
+            levelSource = "Main.Level"
+            return currentLevel
+        end
+    end
+
+    currentLevel = nil
+    levelSource = "Not found"
+    return nil
+end
+
+--============================================================
+-- REMOVE PREVIOUS UI
+--============================================================
+
+local playerGui = LP:WaitForChild("PlayerGui")
+local previousUi = playerGui:FindFirstChild("LevelKickAutoUI")
+
+if previousUi then
+    pcall(function()
+        previousUi:Destroy()
     end)
-    if value == nil then return nil end
+end
+
+pcall(function()
+    local coreGui = game:GetService("CoreGui")
+    local oldCoreUi = coreGui:FindFirstChild("LevelKickAutoUI")
+    if oldCoreUi then
+        oldCoreUi:Destroy()
+    end
+end)
+
+--============================================================
+-- UI BUILD
+--============================================================
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "LevelKickAutoUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.fromOffset(272, 224)
+panel.Position = UDim2.new(0, 14, 0, 90)
+panel.BackgroundColor3 = Color3.fromRGB(22, 24, 33)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = gui
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 10)
+panelCorner.Parent = panel
+
+local panelStroke = Instance.new("UIStroke")
+panelStroke.Color = Color3.fromRGB(235, 145, 55)
+panelStroke.Thickness = 1.5
+panelStroke.Parent = panel
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 32)
+header.BackgroundColor3 = Color3.fromRGB(91, 48, 15)
+header.BorderSizePixel = 0
+header.Parent = panel
+
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 10)
+headerCorner.Parent = header
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -12, 1, 0)
+title.Position = UDim2.fromOffset(10, 0)
+title.BackgroundTransparency = 1
+title.Text = "LEVEL KICK MONITOR"
+title.TextColor3 = Color3.fromRGB(255, 220, 130)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+local function createInfoRow(name, caption, y, valueColor)
+    local left = Instance.new("TextLabel")
+    left.Name = name .. "Caption"
+    left.Size = UDim2.new(0.40, 0, 0, 22)
+    left.Position = UDim2.fromOffset(12, y)
+    left.BackgroundTransparency = 1
+    left.Text = caption
+    left.TextColor3 = Color3.fromRGB(155, 160, 178)
+    left.Font = Enum.Font.Gotham
+    left.TextSize = 12
+    left.TextXAlignment = Enum.TextXAlignment.Left
+    left.Parent = panel
+
+    local right = Instance.new("TextLabel")
+    right.Name = name .. "Value"
+    right.Size = UDim2.new(0.57, -8, 0, 22)
+    right.Position = UDim2.new(0.41, 0, 0, y)
+    right.BackgroundTransparency = 1
+    right.Text = "--"
+    right.TextColor3 = valueColor or Color3.new(1, 1, 1)
+    right.Font = Enum.Font.GothamBold
+    right.TextSize = 12
+    right.TextXAlignment = Enum.TextXAlignment.Left
+    right.Parent = panel
+
+    return right
+end
+
+local sourceLabel = createInfoRow(
+    "Source", "LEVEL SOURCE", 42,
+    Color3.fromRGB(100, 225, 150)
+)
+
+local levelLabel = createInfoRow(
+    "CurrentLevel", "CURRENT LEVEL", 66,
+    Color3.fromRGB(105, 215, 255)
+)
+
+local targetLabel = createInfoRow(
+    "TargetLevel", "LEVEL KICK", 90,
+    Color3.fromRGB(255, 215, 105)
+)
+
+local autoKickLabel = createInfoRow(
+    "AutoKick", "AUTO KICK", 114,
+    Color3.fromRGB(255, 125, 115)
+)
+
+local progressBack = Instance.new("Frame")
+progressBack.Size = UDim2.new(1, -24, 0, 11)
+progressBack.Position = UDim2.fromOffset(12, 143)
+progressBack.BackgroundColor3 = Color3.fromRGB(54, 56, 70)
+progressBack.BorderSizePixel = 0
+progressBack.ClipsDescendants = true
+progressBack.Parent = panel
+
+local progressBackCorner = Instance.new("UICorner")
+progressBackCorner.CornerRadius = UDim.new(0, 5)
+progressBackCorner.Parent = progressBack
+
+local progressFill = Instance.new("Frame")
+progressFill.Size = UDim2.fromScale(0, 1)
+progressFill.BackgroundColor3 = Color3.fromRGB(55, 190, 110)
+progressFill.BorderSizePixel = 0
+progressFill.Parent = progressBack
+
+local progressFillCorner = Instance.new("UICorner")
+progressFillCorner.CornerRadius = UDim.new(0, 5)
+progressFillCorner.Parent = progressFill
+
+local progressText = Instance.new("TextLabel")
+progressText.Size = UDim2.new(1, -24, 0, 17)
+progressText.Position = UDim2.fromOffset(12, 158)
+progressText.BackgroundTransparency = 1
+progressText.Text = "Progress: reading level..."
+progressText.TextColor3 = Color3.fromRGB(190, 195, 210)
+progressText.Font = Enum.Font.Gotham
+progressText.TextSize = 11
+progressText.TextXAlignment = Enum.TextXAlignment.Left
+progressText.Parent = panel
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -24, 0, 18)
+statusLabel.Position = UDim2.fromOffset(12, 178)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = status
+statusLabel.TextColor3 = Color3.fromRGB(100, 225, 140)
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextSize = 11
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = panel
+
+-- Green/amber button only toggles automatic kick, not the monitor.
+local kickToggle = Instance.new("TextButton")
+kickToggle.Name = "AutoKickToggle"
+kickToggle.Size = UDim2.new(0.40, -7, 0, 25)
+kickToggle.Position = UDim2.fromOffset(12, 196)
+kickToggle.BackgroundColor3 = AUTO_KICK
+    and Color3.fromRGB(40, 140, 80)
+    or Color3.fromRGB(130, 85, 35)
+kickToggle.Text = AUTO_KICK and "KICK: ON" or "KICK: OFF"
+kickToggle.TextColor3 = Color3.new(1, 1, 1)
+kickToggle.Font = Enum.Font.GothamBold
+kickToggle.TextSize = 11
+kickToggle.BorderSizePixel = 0
+kickToggle.Parent = panel
+
+local kickToggleCorner = Instance.new("UICorner")
+kickToggleCorner.CornerRadius = UDim.new(0, 5)
+kickToggleCorner.Parent = kickToggle
+
+-- Red button fully stops this script and removes its UI.
+local stopButton = Instance.new("TextButton")
+stopButton.Name = "StopScript"
+stopButton.Size = UDim2.new(0.60, -7, 0, 25)
+stopButton.Position = UDim2.new(0.40, 2, 0, 196)
+stopButton.BackgroundColor3 = Color3.fromRGB(175, 45, 45)
+stopButton.Text = "STOP SCRIPT"
+stopButton.TextColor3 = Color3.new(1, 1, 1)
+stopButton.Font = Enum.Font.GothamBold
+stopButton.TextSize = 11
+stopButton.BorderSizePixel = 0
+stopButton.Parent = panel
+
+local stopButtonCorner = Instance.new("UICorner")
+stopButtonCorner.CornerRadius = UDim.new(0, 5)
+stopButtonCorner.Parent = stopButton
+
+--============================================================
+-- UI UPDATE
+--============================================================
+
+local function updateUI()
+    sourceLabel.Text = levelSource
+    levelLabel.Text = currentLevel and tostring(currentLevel) or "--"
+    targetLabel.Text = tostring(LevelKick)
+    autoKickLabel.Text = AUTO_KICK and "ON" or "OFF"
+
+    if currentLevel and LevelKick > 0 then
+        local ratio = math.clamp(currentLevel / LevelKick, 0, 1)
+        progressFill.Size = UDim2.fromScale(ratio, 1)
+        progressText.Text = string.format(
+            "%d / %d (%.1f%%)",
+            currentLevel,
+            LevelKick,
+            ratio * 100
+        )
+    else
+        progressFill.Size = UDim2.fromScale(0, 1)
+        progressText.Text = "Waiting for level data"
+    end
+
+    statusLabel.Text = status
+    statusLabel.TextColor3 = kicked
+        and Color3.fromRGB(255, 90, 85)
+        or (running and Color3.fromRGB(100, 225, 140)
+            or Color3.fromRGB(255, 205, 95))
+
+    kickToggle.Text = AUTO_KICK and "KICK: ON" or "KICK: OFF"
+    kickToggle.BackgroundColor3 = AUTO_KICK
+        and Color3.fromRGB(40, 140, 80)
+        or Color3.fromRGB(130, 85, 35)
+end
+
+--============================================================
+-- CHECK LEVEL
+--============================================================
+
+local function kickOut()
+    if kicked then
+        return
+    end
+
+    kicked = true
+    running = false
+    status = "TARGET REACHED - LEAVING"
+    updateUI()
+
+    print(
+        "[LevelKick] Target reached. Current:",
+        currentLevel,
+        "Target:",
+        LevelKick
+    )
+
+    task.delay(0.25, function()
+        pcall(function()
+            LP:Kick("[LevelKick] Reached level " .. tostring(LevelKick))
+        end)
+    end)
+end
+
+local function checkLevel()
+    local level = readLevel()
+
+    if not level then
+        status = "Cannot read level - waiting for HUD"
+        return
+    end
+
+    if level >= LevelKick then
+        status = "TARGET REACHED"
+
+        if AUTO_KICK then
+            kickOut()
+        else
+            status = "Target reached - KICK OFF"
+        end
+    else
+        status = "Monitoring level..."
+    end
+end
+
+--============================================================
+-- BUTTON EVENTS
+--============================================================
+
+kickToggle.Activated:Connect(function()
+    AUTO_KICK = not AUTO_KICK
+    kickToggle.Text = AUTO_KICK and "KICK: ON" or "KICK: OFF"
+
+    if running and not kicked then
+        checkLevel()
+    end
+
+    updateUI()
+end)
+
+stopButton.Activated:Connect(function()
+    stopped = true
+    running = false
+    status = "Script stopped"
+    gui:Destroy()
+end)
+
+--============================================================
+-- STARTUP: READ LEVEL IMMEDIATELY
+--============================================================
+
+refreshPaths()
+readLevel() -- Read current level before first UI draw.
+
+if LevelKick < 1 then
+    running = false
+    status = "Set LevelKick at top of script"
+elseif AUTO_START then
+    running = true
+    status = "Auto-started - monitoring"
+else
+    running = false
+    status = "AutoStart OFF - monitor idle"
+end
+
+updateUI()
+
+print("[LevelKick] UI started")
+print("[LevelKick] Configured target:", LevelKick)
+print("[LevelKick] AutoStart:", AUTO_START)
+print("[LevelKick] AutoKick:", AUTO_KICK)
+print("[LevelKick] Initial level:", currentLevel or "Not found")
+
+--============================================================
+-- MAIN LOOP
+-- Keep reading level even if monitoring is not active,
+-- so the UI detects and displays the current level on entry.
+--============================================================
+
+local lastPathRefresh = 0
+local lastCheck = 0
+local lastUIUpdate = 0
+
+while not stopped and gui.Parent do
+    task.wait(0.05)
+
+    local now = os.clock()
+
+    if now - lastPathRefresh >= PATH_REFRESH_INTERVAL then
+        lastPathRefresh = now
+        refreshPaths()
+    end
+
+    -- Always detect current level for the UI.
+    if now - lastCheck >= CHECK_INTERVAL then
+        lastCheck = now
+        local level = readLevel()
+
+        if running and not kicked then
+            if level then
+                if level >= LevelKick then
+                    checkLevel()
+                else
+                    status = "Monitoring level..."
+                end
+            else
+                status = "Waiting for level data..."
+            end
+        end
+    end
+
+    if now - lastUIUpdate >= UI_UPDATE_INTERVAL then
+        lastUIUpdate = now
+        updateUI()
+    end
+end
